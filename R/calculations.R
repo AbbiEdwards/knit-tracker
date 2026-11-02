@@ -2,6 +2,14 @@ library(dplyr)
 
 # ---- shared helpers ------------------------------------------------------
 
+# The session log as progress: each frog subtracts the knitting it undid and
+# the time spent frogging (logged as its own session), so neither counts
+# towards a stage's progress. The progress and scheduling calculations take
+# this; anything measuring time spent knitting takes the raw sessions.
+progress_log <- function(sessions, frogs) {
+  bind_rows(sessions, frogs %>% transmute(date, project_id, stage_id, hours = -(hours_lost + frogging_hours)))
+}
+
 # Total hours logged against each stage.
 stage_hours <- function(sessions) {
   sessions %>% group_by(stage_id) %>% summarise(actual_hours = sum(hours), .groups = "drop")

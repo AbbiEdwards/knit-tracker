@@ -52,6 +52,16 @@ sessions_spec <- cols(
   notes      = col_character()
 )
 
+frogs_spec <- cols(
+  frog_id        = col_character(),
+  date           = col_character(),
+  project_id     = col_character(),
+  stage_id       = col_character(),
+  hours_lost     = col_double(),
+  frogging_hours = col_double(),
+  notes          = col_character()
+)
+
 # Parses ISO, UK (dmy) or US (mdy) date text into a Date, or NA.
 parse_flex_date <- function(x) {
   as.Date(parse_date_time(x, orders = c("ymd", "dmy", "mdy"), quiet = TRUE))
@@ -74,6 +84,11 @@ read_sessions <- function() {
     mutate(date = parse_flex_date(date))
 }
 
+read_frogs <- function() {
+  read_csv(file.path(APP_DATA_DIR, "frogs.csv"), col_types = frogs_spec) %>%
+    mutate(date = parse_flex_date(date))
+}
+
 # na = "" writes missing values as blank cells, not literal "NA" text.
 write_projects <- function(df) {
   write_csv(df, file.path(APP_DATA_DIR, "projects.csv"), na = "")
@@ -85,6 +100,10 @@ write_stages <- function(df) {
 
 write_sessions <- function(df) {
   write_csv(df, file.path(APP_DATA_DIR, "sessions.csv"), na = "")
+}
+
+write_frogs <- function(df) {
+  write_csv(df, file.path(APP_DATA_DIR, "frogs.csv"), na = "")
 }
 
 # ---- id generation ---------------------------------------------------------
@@ -197,11 +216,13 @@ add_stage <- function(project_id, stage_name, stage_category, stage_order, porta
   invisible(new_id)
 }
 
-# Replaces a stage's est_hours with its real total logged hours, once it's
-# marked "done". Left untouched if nothing's been logged for it yet.
+# Replaces a stage's est_hours with the hours of knitting that's still there,
+# once it's marked "done": logged hours less anything frogged (see
+# progress_log()), so frogged attempts and frogging time don't inflate it.
+# Left untouched if nothing's been logged for it yet.
 sync_est_hours_from_sessions <- function(stages, stage_id) {
-  sessions <- read_sessions()
-  actual_hours <- sum(sessions$hours[sessions$stage_id == stage_id], na.rm = TRUE)
+  progress <- progress_log(read_sessions(), read_frogs())
+  actual_hours <- sum(progress$hours[progress$stage_id == stage_id], na.rm = TRUE)
   if (actual_hours > 0) {
     stages$est_hours[stages$stage_id == stage_id] <- actual_hours
   }
@@ -250,4 +271,38 @@ edit_stage <- function(stage_id, stage_name, stage_category, portability, focus,
   }
 
   write_stages(stages)
+}
+
+# Records frogging part or all of a stage. hours_lost stops counting as
+# progress (see progress_log()); the time spent frogging is logged as an
+# ordinary session so it still counts as time knitting. The stage goes back
+# to in_progress, and row-tracked stages move back to rows_done.
+add_frog <- function(date, stage_id, hours_lost, frogging_hours, rows_done, notes) {
+  stages <- read_stages()
+  i <- which(stages$stage_id == stage_id)
+  project_id <- stages$project_id[i]
+
+  frogs <- read_frogs()
+  new_id <- next_id(frogs$frog_id, "F")
+  new_row <- tibble(
+    frog_id = new_id,
+    date = as.Date(date),
+    project_id = project_id,
+    stage_id = stage_id,
+    hours_lost = hours_lost,
+    frogging_hours = frogging_hours,
+    notes = notes
+  )
+  write_frogs(bind_rows(frogs, new_row))
+
+  if (frogging_hours > 0) {
+    append_session(date, project_id, stage_id, frogging_hours, NA_character_, NA_character_, trimws(paste("Frogging.", notes)))
+  }
+
+  stages$status[i] <- "in_progress"
+  if (!is.na(stages$total_rows[i]) && !is.na(rows_done)) {
+    stages$rows_done[i] <- as.integer(rows_done)
+  }
+  write_stages(stages)
+  invisible(new_id)
 }

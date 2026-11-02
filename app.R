@@ -209,7 +209,7 @@ ui <- page_navbar(
     "Capacity",
     card(
       card_header("Can I hit every deadline?"),
-      p("The minimum daily pace you'd need to sustain, starting today, to hit every deadline in turn - assuming you always work on whichever is most urgent. Whichever project sets this number is your real bottleneck, not necessarily whichever deadline is soonest. Next to it: how far ahead of or behind the burndown's ideal line you are today."),
+      p("The minimum daily pace you'd need to sustain, starting today, to hit every deadline in turn - assuming you always work on whichever is most urgent. Whichever project sets this number is your real bottleneck, not necessarily whichever deadline is soonest. Next to it: the same pace converted to real knitting time, using how long your finished stages actually took against their estimates, and how far ahead of or behind the burndown's ideal line you are today."),
       uiOutput("critical_pace_summary")
     ),
     card(
@@ -317,6 +317,23 @@ ui <- page_navbar(
         dateInput("edit_stage_deadline", "Mini-deadline (optional)", value = NA)
       ),
       div(class = "align-with-input", actionButton("edit_submit", "Save changes", class = "btn-primary"))
+    ),
+    card(
+      card_header("Frog a stage"),
+      p(class = "caption", "Record ripping back part or all of a stage. The knitting you lose stops counting as progress, and the time spent frogging is logged as a session, so it still counts towards your knitting time and how long the stage really took."),
+      selectInput("frog_stage", "Stage", choices = NULL),
+      uiOutput("frog_stage_info"),
+      layout_columns(
+        col_widths = c(3, 3, 3, 3),
+        numericInput("frog_hours_lost", "Hours of knitting lost", value = 0, min = 0, step = 0.25),
+        numericInput("frog_rows", "Now back at row # (row-tracked stages)", value = NA, min = 0, step = 1),
+        numericInput("frog_time", "Time spent frogging (hours)", value = 0, min = 0, step = 0.25),
+        dateInput("frog_date", "Date", value = NULL)
+      ),
+      textInput("frog_notes", "Notes (optional)", placeholder = "e.g. sleeves too tight, going down a size"),
+      actionButton("frog_submit", "Record frog", class = "btn-primary"),
+      p(style = "margin-top:16px; margin-bottom:4px;", strong("Frogs recorded")),
+      DTOutput("frogs_table")
     )
   ),
 
@@ -363,6 +380,10 @@ server <- function(input, output, session) {
   projects_r <- reactive({ refresh(); read_projects() })
   stages_r   <- reactive({ refresh(); read_stages() })
   sessions_r <- reactive({ refresh(); read_sessions() })
+  frogs_r    <- reactive({ refresh(); read_frogs() })
+  # Sessions measure time spent knitting; the progress log (sessions minus
+  # frogged work) measures progress, and drives every remaining-hours figure.
+  progress_r <- reactive(progress_log(sessions_r(), frogs_r()))
 
   # Keeps project dropdowns in sync with the data, preserving the current
   # selection (a refresh would otherwise reset each to its first option).
@@ -381,7 +402,7 @@ server <- function(input, output, session) {
 
   output$progress_bars <- renderUI({
     upcoming <- upcoming_projects(projects_r(), include_undated = TRUE)
-    prog <- project_progress(upcoming, stages_r(), sessions_r()) %>%
+    prog <- project_progress(upcoming, stages_r(), progress_r()) %>%
       mutate(days_left = as.numeric(deadline - Sys.Date()))
 
     bars <- lapply(seq_len(nrow(prog)), function(i) {
@@ -428,7 +449,7 @@ server <- function(input, output, session) {
       select(name, stage_name, status, stage_deadline, days_left, colour)
 
     display <- upcoming %>% select(-colour)
-    dt <- datatable(display, options = list(dom = "t", pageLength = 15), rownames = FALSE)
+    dt <- datatable(display, options = list(dom = "t", paging = FALSE), rownames = FALSE)
 
     if (nrow(upcoming) == 0) {
       return(dt)
@@ -491,7 +512,7 @@ server <- function(input, output, session) {
       return(p(em("No stages added yet for this project.")))
     }
     bar_colour <- if (isTruthy(input$detail_colour)) input$detail_colour else ACCENT
-    st <- stage_progress_fraction(st, sessions_r())
+    st <- stage_progress_fraction(st, progress_r())
 
     segments <- lapply(seq_len(nrow(st)), function(i) {
       row <- st[i, ]
@@ -551,14 +572,22 @@ server <- function(input, output, session) {
 
   # ---- Capacity ----
 
-  burndown_r <- reactive(burndown_data(projects_r(), stages_r(), sessions_r()))
+  burndown_r <- reactive(burndown_data(projects_r(), stages_r(), progress_r()))
 
   output$critical_pace_summary <- renderUI({
-    bn <- critical_bottleneck(projects_r(), stages_r(), sessions_r())
+    bn <- critical_bottleneck(projects_r(), stages_r(), progress_r())
     if (nrow(bn) == 0) {
       return(p(em("No active projects with a deadline yet.")))
     }
-    pace_colour <- if (bn$required_pace > 3) URGENCY_COLOURS[["red"]] else if (bn$required_pace > 2) URGENCY_COLOURS[["amber"]] else URGENCY_COLOURS[["safe"]]
+    pace_colour <- function(pace) {
+      if (pace > 3) URGENCY_COLOURS[["red"]] else if (pace > 2) URGENCY_COLOURS[["amber"]] else URGENCY_COLOURS[["safe"]]
+    }
+
+    # The required pace is in estimated hours. Scale it by how long finished
+    # stages really took against their original estimates (weighted by
+    # size), once there are enough of them for the ratio to mean something.
+    ea <- estimate_accuracy(stages_r(), sessions_r(), projects_r())
+    ratio <- if (nrow(ea) >= 3 && sum(ea$original_est_hours) > 0) sum(ea$actual_hours) / sum(ea$original_est_hours) else NA
 
     # Today's gap between the burndown's actual and ideal lines.
     today <- burndown_r() %>% filter(date == Sys.Date())
@@ -576,7 +605,16 @@ server <- function(input, output, session) {
     tagList(
       div(
         style = "display:flex; gap:48px; flex-wrap:wrap;",
-        stat(paste0(round(bn$required_pace, 2), " h/day"), pace_colour, "needed from today to hit every deadline"),
+        stat(paste0(round(bn$required_pace, 2), " h/day"), pace_colour(bn$required_pace), "needed from today to hit every deadline, going by your estimates"),
+        if (!is.na(ratio)) {
+          stat(
+            paste0(round(bn$required_pace * ratio, 2), " h/day"), pace_colour(bn$required_pace * ratio),
+            paste0(
+              "in real knitting time: your ", nrow(ea), " finished stages took ", round(abs(ratio - 1) * 100), "% ",
+              if (ratio >= 1) "longer" else "less time", " than estimated"
+            )
+          )
+        },
         stat(behind_text, behind_colour, "compared with the ideal line on the burndown below")
       ),
       p(
@@ -608,9 +646,9 @@ server <- function(input, output, session) {
   # ---- What to knit now ----
 
   output$recommend_table <- renderDT({
-    rec <- recommend_projects(projects_r(), stages_r(), sessions_r(), daily_pace = input$rec_hours_per_day) %>%
+    rec <- recommend_projects(projects_r(), stages_r(), progress_r(), daily_pace = input$rec_hours_per_day) %>%
       select(-project_id)
-    dt <- datatable(rec, options = list(dom = "t", pageLength = 10), rownames = FALSE)
+    dt <- datatable(rec, options = list(dom = "t", paging = FALSE), rownames = FALSE)
     if (nrow(rec) == 0) {
       return(dt)
     }
@@ -714,10 +752,12 @@ server <- function(input, output, session) {
     st <- stages_r() %>% filter(project_id %in% p$project_id) %>% arrange(project_id, stage_order)
     if (nrow(st) == 0) {
       updateSelectInput(session, "edit_stage", choices = character(0))
+      updateSelectInput(session, "frog_stage", choices = character(0))
     } else {
       labels <- paste0(p$name[match(st$project_id, p$project_id)], " — ", stage_label(st))
       choices <- setNames(st$stage_id, labels)
       updateSelectInput(session, "edit_stage", choices = choices, selected = isolate(input$edit_stage))
+      updateSelectInput(session, "frog_stage", choices = choices, selected = isolate(input$frog_stage))
     }
   })
 
@@ -751,6 +791,66 @@ server <- function(input, output, session) {
     saved(paste0("Saved changes to stage: ", input$edit_name, note), duration = 5)
   })
 
+  # The stage picked to frog, with how many hours currently count as its
+  # progress (logged knitting minus anything already frogged).
+  frog_stage_r <- reactive({
+    req(input$frog_stage)
+    st <- stages_r() %>% filter(stage_id == input$frog_stage)
+    st$counted <- sum(progress_r()$hours[progress_r()$stage_id %in% input$frog_stage])
+    st
+  })
+
+  output$frog_stage_info <- renderUI({
+    st <- frog_stage_r()
+    rows <- if (is.na(st$total_rows)) "" else paste0(", at row ", coalesce(st$rows_done, 0L), " of ", st$total_rows)
+    p(class = "caption", paste0(
+      round(st$counted, 2), "h of knitting currently counts towards this stage (estimate ", st$est_hours, "h", rows, ")."
+    ))
+  })
+
+  # Defaults to frogging the whole stage; lower the hours (or, for
+  # row-tracked stages, enter the row you're back to) for a partial frog.
+  observeEvent(input$frog_stage, {
+    st <- frog_stage_r()
+    updateNumericInput(session, "frog_hours_lost", value = round(st$counted, 2), max = round(st$counted, 2))
+    updateNumericInput(session, "frog_rows", value = if (is.na(st$total_rows)) NA else 0, max = st$rows_done)
+  })
+
+  # On a row-tracked stage, scales the hours lost to the share of rows frogged.
+  observeEvent(input$frog_rows, {
+    st <- frog_stage_r()
+    req(!is.na(input$frog_rows), !is.na(st$total_rows), coalesce(st$rows_done, 0L) > 0)
+    share <- (st$rows_done - min(input$frog_rows, st$rows_done)) / st$rows_done
+    updateNumericInput(session, "frog_hours_lost", value = round(st$counted * share, 2))
+  })
+
+  observeEvent(input$frog_submit, {
+    st <- frog_stage_r()
+    hours_lost <- min(max(coalesce(input$frog_hours_lost, 0), 0), st$counted)
+    frogging_hours <- max(coalesce(input$frog_time, 0), 0)
+    if (hours_lost == 0 && frogging_hours == 0) {
+      showNotification("Nothing to record: enter the hours of knitting lost or the time spent frogging.", type = "warning", duration = 5)
+      return()
+    }
+    back_to_row <- min(input$frog_rows, coalesce(st$rows_done, 0L))
+    add_frog(input$frog_date, st$stage_id, hours_lost, frogging_hours, back_to_row, input$frog_notes)
+    updateNumericInput(session, "frog_time", value = 0)
+    updateTextInput(session, "frog_notes", value = "")
+    saved(paste0(
+      "Frogged ", round(hours_lost, 2), "h of ", st$stage_name,
+      if (frogging_hours > 0) paste0(" and logged ", frogging_hours, "h of frogging time") else ""
+    ), duration = 5)
+  })
+
+  output$frogs_table <- renderDT({
+    f <- frogs_r() %>%
+      left_join(projects_r() %>% select(project_id, name), by = "project_id") %>%
+      left_join(stages_r() %>% select(stage_id, stage_name), by = "stage_id") %>%
+      arrange(desc(date)) %>%
+      select(date, name, stage_name, hours_lost, frogging_hours, notes)
+    datatable(f, options = list(dom = "tp", pageLength = 5), rownames = FALSE)
+  })
+
   # ---- Analytics ----
 
   output$hours_per_day_plot <- renderPlotly({
@@ -765,7 +865,7 @@ server <- function(input, output, session) {
         name = paste0("Running mean (now ", round(tail(hpd$running_mean, 1), 2), "h/day)")
       )
 
-    hrp <- historical_required_pace(projects_r(), stages_r(), sessions_r())
+    hrp <- historical_required_pace(projects_r(), stages_r(), progress_r())
     if (nrow(hrp) > 0) {
       p <- p %>% add_lines(
         data = hrp, x = ~date, y = ~required_pace, line = list(color = URGENCY_COLOURS[["red"]], dash = "dot"),
