@@ -2,7 +2,7 @@ library(readr)
 library(dplyr)
 library(lubridate)
 
-APP_DATA_DIR <- "data"
+app_data_dir <- "data"
 
 # ---- column specs --------------------------------------------------------
 
@@ -26,19 +26,19 @@ projects_spec <- cols(
 )
 
 stages_spec <- cols(
-  stage_id       = col_character(),
-  project_id     = col_character(),
-  stage_name     = col_character(),
-  stage_category = col_character(),
-  stage_order    = col_integer(),
-  portability    = col_integer(),
-  focus          = col_integer(),
-  est_hours      = col_double(),
+  stage_id           = col_character(),
+  project_id         = col_character(),
+  stage_name         = col_character(),
+  stage_category     = col_character(),
+  stage_order        = col_integer(),
+  portability        = col_integer(),
+  focus              = col_integer(),
+  est_hours          = col_double(),
   original_est_hours = col_double(),
-  status         = col_character(),
-  stage_deadline = col_character(),
-  total_rows     = col_integer(),
-  rows_done      = col_integer()
+  status             = col_character(),
+  stage_deadline     = col_character(),
+  total_rows         = col_integer(),
+  rows_done          = col_integer()
 )
 
 sessions_spec <- cols(
@@ -69,48 +69,43 @@ parse_flex_date <- function(x) {
 
 # ---- read / write ---------------------------------------------------------
 
+# The CSV file holding one table, e.g. "data/projects.csv".
+data_path <- function(table) {
+  file.path(app_data_dir, paste0(table, ".csv"))
+}
+
 read_projects <- function() {
-  read_csv(file.path(APP_DATA_DIR, "projects.csv"), col_types = projects_spec) %>%
+  read_csv(data_path("projects"), col_types = projects_spec) %>%
     mutate(across(c(pattern_received, start_date, deadline), parse_flex_date))
 }
 
 read_stages <- function() {
-  read_csv(file.path(APP_DATA_DIR, "stages.csv"), col_types = stages_spec) %>%
+  read_csv(data_path("stages"), col_types = stages_spec) %>%
     mutate(stage_deadline = parse_flex_date(stage_deadline))
 }
 
 read_sessions <- function() {
-  read_csv(file.path(APP_DATA_DIR, "sessions.csv"), col_types = sessions_spec) %>%
+  read_csv(data_path("sessions"), col_types = sessions_spec) %>%
     mutate(date = parse_flex_date(date))
 }
 
 read_frogs <- function() {
-  read_csv(file.path(APP_DATA_DIR, "frogs.csv"), col_types = frogs_spec) %>%
+  read_csv(data_path("frogs"), col_types = frogs_spec) %>%
     mutate(date = parse_flex_date(date))
 }
 
 # na = "" writes missing values as blank cells, not literal "NA" text.
-write_projects <- function(df) {
-  write_csv(df, file.path(APP_DATA_DIR, "projects.csv"), na = "")
-}
-
-write_stages <- function(df) {
-  write_csv(df, file.path(APP_DATA_DIR, "stages.csv"), na = "")
-}
-
-write_sessions <- function(df) {
-  write_csv(df, file.path(APP_DATA_DIR, "sessions.csv"), na = "")
-}
-
-write_frogs <- function(df) {
-  write_csv(df, file.path(APP_DATA_DIR, "frogs.csv"), na = "")
+write_table <- function(df, table) {
+  write_csv(df, data_path(table), na = "")
 }
 
 # ---- id generation ---------------------------------------------------------
 
 # Next sequential id for a prefix, e.g. next_id(c("P1", "P2"), "P") -> "P3".
 next_id <- function(existing_ids, prefix) {
-  nums <- suppressWarnings(as.integer(gsub(paste0("^", prefix), "", existing_ids)))
+  nums <- suppressWarnings(
+    as.integer(gsub(paste0("^", prefix), "", existing_ids))
+  )
   nums <- nums[!is.na(nums)]
   next_n <- if (length(nums) == 0) 1 else max(nums) + 1
   paste0(prefix, next_n)
@@ -124,7 +119,8 @@ or_na <- function(x) {
 
 # ---- mutations ---------------------------------------------------------
 
-append_session <- function(date, project_id, stage_id, hours, location, energy, notes) {
+append_session <- function(date, project_id, stage_id, hours, location,
+                           energy, notes) {
   sessions <- read_sessions()
   new_id <- next_id(sessions$session_id, "L")
   new_row <- tibble(
@@ -137,13 +133,13 @@ append_session <- function(date, project_id, stage_id, hours, location, energy, 
     energy = energy,
     notes = notes
   )
-  write_sessions(bind_rows(sessions, new_row))
+  write_table(bind_rows(sessions, new_row), "sessions")
   invisible(new_id)
 }
 
 add_project <- function(name, designer, yarn_weight, needle_size, gauge, size,
-                         pattern_received, start_date, deadline, notes,
-                         colour = "#C9C2CE") {
+                        pattern_received, start_date, deadline, notes,
+                        colour = "#C9C2CE") {
   projects <- read_projects()
   new_id <- next_id(projects$project_id, "P")
   new_row <- tibble(
@@ -162,14 +158,14 @@ add_project <- function(name, designer, yarn_weight, needle_size, gauge, size,
     colour = colour,
     notes = notes
   )
-  write_projects(bind_rows(projects, new_row))
+  write_table(bind_rows(projects, new_row), "projects")
   invisible(new_id)
 }
 
 # Overwrites every editable field of an existing project in place.
 edit_project <- function(project_id, name, designer, yarn_weight, needle_size,
-                          gauge, size, pattern_received, start_date, deadline,
-                          status, ravelry_project, colour, notes) {
+                         gauge, size, pattern_received, start_date, deadline,
+                         status, ravelry_project, colour, notes) {
   projects <- read_projects()
   i <- which(projects$project_id == project_id)
 
@@ -187,13 +183,14 @@ edit_project <- function(project_id, name, designer, yarn_weight, needle_size,
   projects$colour[i] <- or_na(colour)
   projects$notes[i] <- or_na(notes)
 
-  write_projects(projects)
+  write_table(projects, "projects")
 }
 
 # stage_id is a sequential id per project, independent of stage_order, so
 # two stages sharing an order never collide into the same id.
-add_stage <- function(project_id, stage_name, stage_category, stage_order, portability, focus,
-                       est_hours, total_rows = NA, stage_deadline = NA) {
+add_stage <- function(project_id, stage_name, stage_category, stage_order,
+                      portability, focus, est_hours, total_rows = NA,
+                      stage_deadline = NA) {
   stages <- read_stages()
   existing_ids <- stages$stage_id[stages$project_id == project_id]
   new_id <- next_id(existing_ids, paste0(project_id, "-S"))
@@ -212,7 +209,7 @@ add_stage <- function(project_id, stage_name, stage_category, stage_order, porta
     total_rows = as.integer(total_rows),
     rows_done = if (is.na(total_rows)) NA_integer_ else 0L
   )
-  write_stages(bind_rows(stages, new_row))
+  write_table(bind_rows(stages, new_row), "stages")
   invisible(new_id)
 }
 
@@ -222,7 +219,10 @@ add_stage <- function(project_id, stage_name, stage_category, stage_order, porta
 # Left untouched if nothing's been logged for it yet.
 sync_est_hours_from_sessions <- function(stages, stage_id) {
   progress <- progress_log(read_sessions(), read_frogs())
-  actual_hours <- sum(progress$hours[progress$stage_id == stage_id], na.rm = TRUE)
+  actual_hours <- sum(
+    progress$hours[progress$stage_id == stage_id],
+    na.rm = TRUE
+  )
   if (actual_hours > 0) {
     stages$est_hours[stages$stage_id == stage_id] <- actual_hours
   }
@@ -235,19 +235,20 @@ update_stage_status <- function(stage_id, new_status) {
   if (new_status == "done") {
     stages <- sync_est_hours_from_sessions(stages, stage_id)
   }
-  write_stages(stages)
+  write_table(stages, "stages")
 }
 
 update_stage_rows <- function(stage_id, rows_done) {
   stages <- read_stages()
   stages$rows_done[stages$stage_id == stage_id] <- as.integer(rows_done)
-  write_stages(stages)
+  write_table(stages, "stages")
 }
 
 # Overwrites every editable field of an existing stage in place. Keeps
 # rows_done consistent if total_rows is added or removed.
-edit_stage <- function(stage_id, stage_name, stage_category, portability, focus, est_hours,
-                        total_rows, status, stage_deadline = NA) {
+edit_stage <- function(stage_id, stage_name, stage_category, portability,
+                       focus, est_hours, total_rows, status,
+                       stage_deadline = NA) {
   stages <- read_stages()
   i <- which(stages$stage_id == stage_id)
 
@@ -270,14 +271,15 @@ edit_stage <- function(stage_id, stage_name, stage_category, portability, focus,
     stages <- sync_est_hours_from_sessions(stages, stage_id)
   }
 
-  write_stages(stages)
+  write_table(stages, "stages")
 }
 
 # Records frogging part or all of a stage. hours_lost stops counting as
 # progress (see progress_log()); the time spent frogging is logged as an
 # ordinary session so it still counts as time knitting. The stage goes back
 # to in_progress, and row-tracked stages move back to rows_done.
-add_frog <- function(date, stage_id, hours_lost, frogging_hours, rows_done, notes) {
+add_frog <- function(date, stage_id, hours_lost, frogging_hours, rows_done,
+                     notes) {
   stages <- read_stages()
   i <- which(stages$stage_id == stage_id)
   project_id <- stages$project_id[i]
@@ -293,16 +295,20 @@ add_frog <- function(date, stage_id, hours_lost, frogging_hours, rows_done, note
     frogging_hours = frogging_hours,
     notes = notes
   )
-  write_frogs(bind_rows(frogs, new_row))
+  write_table(bind_rows(frogs, new_row), "frogs")
 
   if (frogging_hours > 0) {
-    append_session(date, project_id, stage_id, frogging_hours, NA_character_, NA_character_, trimws(paste("Frogging.", notes)))
+    append_session(
+      date, project_id, stage_id, frogging_hours,
+      location = NA_character_, energy = NA_character_,
+      notes = trimws(paste("Frogging.", notes))
+    )
   }
 
   stages$status[i] <- "in_progress"
   if (!is.na(stages$total_rows[i]) && !is.na(rows_done)) {
     stages$rows_done[i] <- as.integer(rows_done)
   }
-  write_stages(stages)
+  write_table(stages, "stages")
   invisible(new_id)
 }
