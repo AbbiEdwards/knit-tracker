@@ -1261,13 +1261,14 @@ server <- function(input, output, session) {
     hpd <- hpd %>%
       mutate(running_mean = cumsum(total_hours) / seq_along(total_hours))
     mean_now <- round(tail(hpd$running_mean, 1), 2)
-    p <- plot_ly(
-      hpd,
-      x = ~date, y = ~total_hours, type = "bar",
-      marker = list(color = accent), name = "Hours logged"
-    ) %>%
+    # The bar colour goes on the bars alone: set on plot_ly() itself, the
+    # lines would inherit it as dots along them.
+    p <- plot_ly(hpd, x = ~date) %>%
+      add_bars(
+        y = ~total_hours, marker = list(color = accent), name = "Hours logged"
+      ) %>%
       add_lines(
-        x = ~date, y = ~running_mean,
+        y = ~running_mean,
         line = list(color = text_colour, dash = "dash"),
         name = paste0("Running mean (now ", mean_now, "h/day)")
       )
